@@ -97,7 +97,8 @@ const safeNext = (n) => (n && n.startsWith('/') && !n.startsWith('//') && !n.sta
 //   onSignIn(user, password)  optional: called after each good sign-in (Backups uses it)
 //   verify(username, password)  optional: check sign-ins with this instead (Accounts itself uses it);
 //               returns { ok: true, user } or { ok: false, error }
-function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', accountsUrl = '', adminOnly = false, page, onSignIn = null, verify = null }) {
+//   intro       optional: the sign-in page's first line (HTML), for the "verify" kind of sign-in
+function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', accountsUrl = '', adminOnly = false, page, onSignIn = null, verify = null, intro: customIntro = '' }) {
   const file = path.join(dataDir, 'signin.json');
   const sessionFile = path.join(dataDir, 'sessions.json');
   const sessions = new Map();   // SHA-256 of a session id → { username, displayName, email, admin, seen }
@@ -407,7 +408,7 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
       ? note(`${appName} is waiting to be allowed in Accounts (Accounts \u203a Apps \u203a Allow).${base ? ' Until then, sign in with your WebMail account.' : ''}`, 'warn') : '';
     const intro = mode === 'webmail' ? 'Sign in with your <strong>WebMail</strong> account.'
       : mode === 'accounts' ? 'Sign in with your home account: the same user name and password as WebMail.'
-        : '';
+        : customIntro;
     const adminNote = mode === 'custom' ? '' : adminOnly
       ? `Only administrators can use ${esc(appName)}.${mode === 'webmail' ? ' Use the user name <strong>admin</strong> and the WebMail admin password.' : ''}`
       : `Administrator? Use the user name <strong>admin</strong>${mode === 'webmail' ? ' and the WebMail admin password' : ''}.`;
