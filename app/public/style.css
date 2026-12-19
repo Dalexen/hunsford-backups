@@ -1,0 +1,43 @@
+/* ===========================================================================
+   style.css — Backups' own additions (codename Hunsford) to the shared
+   Classic Live theme (classic.css). Names start with "hb-".
+   =========================================================================== */
+
+/* A Mac: its state on the left, facts in the middle, buttons below. */
+.hb-mac-body { display: grid; grid-template-columns: 220px 1fr; gap: 6px 18px; align-items: start; }
+.hb-actions { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+@media (max-width: 640px) { .hb-mac-body { grid-template-columns: 1fr; } }
+
+/* The big state line: green = backed up today, yellow = this week, red = older or never, blue = backing up now. */
+.hb-state { border-left: 5px solid #9aa9bb; padding: 4px 10px; background: #f5f8fb; border-radius: 3px; }
+.hb-state.ok { border-color: #4b9f35; background: #eff8ec; }
+.hb-state.warn { border-color: #e0a800; background: #fff8e1; }
+.hb-state.bad { border-color: #cc3b2f; background: #fdeeec; }
+.hb-state.run { border-color: #2f7fd0; background: #ebf3fc; }
+
+/* Progress bars. */
+.hb-bar { height: 8px; background: #dde5ee; border-radius: 4px; overflow: hidden; margin: 5px 0 3px; border: 1px solid #c8d3e0; }
+.hb-bar span { display: block; height: 100%; background: linear-gradient(#7cb8ef, #2f7fd0); }
+.hb-bar.big { height: 14px; max-width: 520px; }
+
+/* Fact tables. */
+.hb-facts { border-collapse: collapse; }
+.hb-facts th { text-align: left; font-weight: normal; color: #5b6b80; padding: 2px 14px 2px 0; vertical-align: top; white-space: nowrap; }
+.hb-facts td { padding: 2px 0; }
+.hb-login { margin: 4px 0 10px 22px; }
+.hb-pass { font-size: 14px; user-select: all; }
+.hb-warn { color: #9b5c00; }
+.hb-disk { display: flex; align-items: center; gap: 5px; }
+
+/* The Terminal command with its Copy button. */
+.hb-copy { display: flex; gap: 6px; margin: 6px 0; max-width: 720px; }
+.hb-copy .cl-input { flex: 1; font-family: Consolas, Menlo, monospace; font-size: 12px; }
+
+/* Forms on the Storage page. */
+.hb-row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin: 8px 0 2px; }
+.hb-size { width: 70px; }
+.hb-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: #9aa9bb; margin-right: 2px; }
+.hb-dot.ok { background: #4b9f35; }
+.hb-dot.bad { background: #cc3b2f; }
+.hb-log pre { max-height: 260px; overflow: auto; background: #f5f8fb; border: 1px solid #d5dde8; padding: 6px; font-size: 11px; white-space: pre-wrap; }
+.hb-grow { width: 100%; }

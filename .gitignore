@@ -1,0 +1,7 @@
+# Backup settings, the Macs list and sign-ins never belong in the repository.
+data/
+*.env
+.env
+# Editor and OS clutter.
+.DS_Store
+node_modules/

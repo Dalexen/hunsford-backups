@@ -1,0 +1,77 @@
+# =============================================================================
+# Backups (codename Hunsford) for ZimaOS / CasaOS: a Time Machine disk for
+# your Macs.
+# BEFORE installing, turn off ZimaOS's own file sharing (Samba) on this
+# server: Backups runs its own file server on port 445.
+# In the dashboard: App Store › Custom install (the "+" button) › Import, paste
+# this file, Install. The app downloads Samba and its own code the first time
+# it starts.
+#   The backups:      /DATA/Backups/TimeMachine (one folder per person)
+#   Its settings:     /DATA/AppData/hunsford/data
+# Its pages: http://backups.local:8093 or http://<server>:8093
+# =============================================================================
+name: hunsford
+services:
+  hunsford:
+    container_name: hunsford-backups
+    image: node:22-alpine
+    working_dir: /app
+    restart: unless-stopped
+    # The host's network: needed for port 445 (the Time Machine disk) and to
+    # announce it to Macs with Bonjour.
+    network_mode: host
+    # Install Samba (once per container), install (or update) the app code
+    # from the GitHub release, then start it.
+    command:
+      - /bin/sh
+      - -c
+      - |
+        set -e
+        command -v smbd >/dev/null || apk add --no-cache samba samba-common-tools
+        # The version to install. Written out in full on each line below, because ZimaOS
+        # expands "$" variables in this command a second time, which would blank them.
+        if [ "$$(cat /app/VERSION 2>/dev/null)" != "1.0.0" ]; then
+          echo "Installing Backups 1.0.0"
+          rm -rf /tmp/hb && mkdir -p /tmp/hb
+          wget -qO- "https://github.com/Dalexen/hunsford-backups/archive/refs/tags/v1.0.0.tar.gz" | tar xz -C /tmp/hb
+          rm -rf /app/* && cp -r /tmp/hb/*/app/. /app/ && echo "1.0.0" > /app/VERSION
+        fi
+        exec node server.js
+    environment:
+      TZ: UTC
+      # This server's home-network address (found by itself if empty).
+      LAN_IP: 192.168.12.220
+      # The starting size limit per person (changeable on the Storage page).
+      MAX_SIZE: 500G
+      # Sign in with home accounts: Accounts first, then WebMail.
+      ACCOUNTS_URL: ""
+      WEBMAIL_URL: http://192.168.12.147:8085
+    volumes:
+      - type: bind
+        source: /DATA/AppData/hunsford/app
+        target: /app
+      - type: bind
+        source: /DATA/AppData/hunsford/data
+        target: /data
+      - type: bind
+        source: /DATA/Backups/TimeMachine
+        target: /backups
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: hunsford
+  author: Hunsford Backups contributors
+  developer: Hunsford Backups contributors
+  category: Backup
+  title:
+    en_us: Backups
+  tagline:
+    en_us: Time Machine backups for the Macs at home
+  description:
+    en_us: A Time Machine disk on your home server that Macs find by themselves, with pages to set Macs up in one step, see when each last backed up, and start a backup from anywhere at home.
+  icon: https://raw.githubusercontent.com/Dalexen/hunsford-backups/main/app/public/icon.svg
+  scheme: http
+  port_map: "8093"
+  index: /

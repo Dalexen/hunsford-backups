@@ -1,0 +1,22 @@
+# =============================================================================
+# Backups (codename Hunsford) with Docker Compose.
+#   docker compose up -d      then open http://<this server>:8093
+# Port 445 on this server must be free (turn off any other file sharing).
+# =============================================================================
+services:
+  hunsford:
+    build: .
+    container_name: hunsford-backups
+    restart: unless-stopped
+    # The host's network: needed for port 445 and Bonjour.
+    network_mode: host
+    environment:
+      TZ: UTC
+      # The starting size limit per person.
+      MAX_SIZE: 500G
+      # Sign in with home accounts (leave both empty for a password just for Backups):
+      ACCOUNTS_URL: ""
+      WEBMAIL_URL: ""
+    volumes:
+      - ./data:/data
+      - ./backups:/backups
