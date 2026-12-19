@@ -54,6 +54,14 @@ const auth = signin.create({
   webmailUrl: config.WEBMAIL_URL,
   accountsUrl: config.ACCOUNTS_URL,
   page: V.signinPage,
+  // The first-use screens when Backups runs on its own (see lib/signin.js).
+  welcome: {
+    about: 'A Time Machine disk on your home server: each Mac backs up over Wi-Fi, and you can see and start backups from here.',
+    next: [
+      { href: '/setup', label: 'Set up a Mac', text: 'one Terminal command, or by hand in Time Machine settings' },
+      { href: '/storage', label: 'Storage', text: 'how much space each person\'s backups may use' },
+    ],
+  },
   onSignIn: async (user) => { await samba.ensurePerson(user.username, user.displayName); },
 });
 

@@ -24,8 +24,19 @@
 //     address) and password. If WebMail can't be reached, anyone who signed
 //     in here in the last 30 days can still sign in (checked against a
 //     scrambled copy of their password kept after each good sign-in).
-//  3. On its own (neither set): the first visit asks for an admin password
-//     just for this app.
+//  3. On its own (neither set): the first visit shows a welcome screen
+//     (/welcome) that explains the app and offers two ways to start: an
+//     admin password just for this app, or the address of an Accounts app
+//     to sign in with home accounts instead (saved in signin.json). After
+//     the admin password, a "what next" list (the app's welcome.next).
+//
+// One-time passwords (made in Accounts) work in every app: Accounts answers
+// "choose-password", and the app's sign-in page asks the person to choose
+// their own password right there (POST /login/choose), which it sends to
+// Accounts (POST /api/auth/choose). WebMail isn't needed for it.
+//
+// For other apps that want to use Accounts, the API is documented in the
+// Accounts API repository: https://github.com/Dalexen/gracechurch-accounts-api
 // The password itself only ever goes to this app and on to Accounts or
 // WebMail; nothing stores it unscrambled.
 //
@@ -97,25 +108,31 @@ const safeNext = (n) => (n && n.startsWith('/') && !n.startsWith('//') && !n.sta
 //   onSignIn(user, password)  optional: called after each good sign-in (Backups uses it)
 //   verify(username, password)  optional: check sign-ins with this instead (Accounts itself uses it);
 //               returns { ok: true, user } or { ok: false, error }
-//   intro       optional: the sign-in page's first line (HTML), for the "verify" kind of sign-in
-function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', accountsUrl = '', adminOnly = false, page, onSignIn = null, verify = null, intro: customIntro = '' }) {
+//   intro       optional: the sign-in page's first line (HTML, or a function returning it), for the "verify" kind of sign-in
+//   welcome     optional: the first-use screens when the app runs on its own:
+//               { about: 'HTML: what this app does', next: [{ href, label, text }] }
+function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', accountsUrl = '', adminOnly = false, page, onSignIn = null, verify = null, intro: customIntro = '', welcome = {} }) {
   const file = path.join(dataDir, 'signin.json');
   const sessionFile = path.join(dataDir, 'sessions.json');
   const sessions = new Map();   // SHA-256 of a session id → { username, displayName, email, admin, seen }
   const tries = new Map();      // rate-limit key → [times of wrong passwords]
-  const base = String(webmailUrl || '').trim().replace(/\/+$/, '');
-  const accBase = String(accountsUrl || '').trim().replace(/\/+$/, '');
-  const mode = verify ? 'custom' : accBase ? 'accounts' : base ? 'webmail' : 'local';
+  const choosing = new Map();   // one-time password sign-ins waiting for a new password: id → { username, password, next, at }
   const csrfCookie = cookie + '_csrf';
   const id = appId || String(appName || 'app').toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
   // The settings file:
-  //   local:    { salt, hash } of this app's own admin password, or null
-  //   cache:    { name: { salt, hash, at, user } }  remembered WebMail sign-ins
-  //   accounts: { id, key, status, people: [...], syncedAt, error }  this app's link to Accounts
+  //   local:       { salt, hash } of this app's own admin password, or null
+  //   accountsUrl: an Accounts address chosen on the welcome screen (ACCOUNTS_URL wins)
+  //   welcomed:    true once the "what next" list was shown
+  //   cache:       { name: { salt, hash, at, user } }  remembered WebMail sign-ins
+  //   accounts:    { id, key, status, people: [...], syncedAt, error }  this app's link to Accounts
   let state;
   try { state = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { state = {}; }
-  state = { local: state.local || null, cache: state.cache || {}, accounts: state.accounts || {} };
+  state = { local: state.local || null, accountsUrl: state.accountsUrl || '', welcomed: Boolean(state.welcomed), cache: state.cache || {}, accounts: state.accounts || {} };
+  const clean = (u) => String(u || '').trim().replace(/\/+$/, '');
+  const base = clean(webmailUrl);
+  let accBase = clean(accountsUrl) || clean(state.accountsUrl);
+  let mode = verify ? 'custom' : accBase ? 'accounts' : base ? 'webmail' : 'local';
   function save() {
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(file + '.tmp', JSON.stringify(state, null, 2), { mode: 0o600 }); // only this app can read it
@@ -296,6 +313,7 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
       const a = await accountsCall('POST', '/api/auth/check', { username, password });
       if (a.reachable && a.code !== 'app-not-allowed') {
         if (a.ok && a.user) return { ok: true, user: fromAccounts(a.user) };
+        if (a.code === 'choose-password') return { ok: false, choose: true, error: a.error };
         return { ok: false, error: a.error || "That user name or password isn't right." };
       }
       if (!a.reachable && Array.isArray(acc.people)) {
@@ -407,8 +425,8 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
     const waiting = mode === 'accounts' && acc.status !== 'approved'
       ? note(`${appName} is waiting to be allowed in Accounts (Accounts \u203a Apps \u203a Allow).${base ? ' Until then, sign in with your WebMail account.' : ''}`, 'warn') : '';
     const intro = mode === 'webmail' ? 'Sign in with your <strong>WebMail</strong> account.'
-      : mode === 'accounts' ? 'Sign in with your home account: the same user name and password as WebMail.'
-        : customIntro;
+      : mode === 'accounts' ? `Sign in with your home account${base ? ': the same user name and password as WebMail' : ''}.`
+        : typeof customIntro === 'function' ? customIntro() : customIntro;
     const adminNote = mode === 'custom' ? '' : adminOnly
       ? `Only administrators can use ${esc(appName)}.${mode === 'webmail' ? ' Use the user name <strong>admin</strong> and the WebMail admin password.' : ''}`
       : `Administrator? Use the user name <strong>admin</strong>${mode === 'webmail' ? ' and the WebMail admin password' : ''}.`;
@@ -422,15 +440,45 @@ ${intro ? `<p>${intro}</p>` : ''}
 </form>
 ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
   }
-  function setupPage({ token, error }) {
-    return page('Welcome to ' + appName, `<p>Create the admin password for ${esc(appName)}.</p>${note(error)}
-<form method="post" action="/setup" autocomplete="off">
-  <input type="hidden" name="csrf" value="${esc(token)}">
+  // The first-use screen (the app on its own): what it does, and two ways to start.
+  function welcomePage({ token, error, accountsAddress = '' }) {
+    return page('Welcome to ' + appName, `<div class="cl-welcome">${welcome.about ? `<p>${welcome.about}</p>` : ''}${note(error)}
+<h2 class="cl-welcome-h">Use ${esc(appName)} on its own</h2>
+<p class="cl-small cl-muted">Choose a password for ${esc(appName)}'s administrator. You sign in with it here.</p>
+<form method="post" action="/welcome" autocomplete="off">
+  <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="how" value="own">
   <label class="cl-field"><span>Password:</span><input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
   <label class="cl-field"><span>Retype password:</span><input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
-  <p><button class="cl-btn cl-btn-primary" type="submit">Create</button></p>
+  <p><button class="cl-btn cl-btn-primary" type="submit">Start</button></p>
 </form>
-<p class="cl-small cl-muted">To use your home accounts instead, set ACCOUNTS_URL (or WEBMAIL_URL) in the app's settings.</p>`);
+<h2 class="cl-welcome-h">Or sign in with your home accounts</h2>
+<p class="cl-small cl-muted">If you run the Accounts app, type its address. People then sign in here with their home account, once you press Allow next to ${esc(appName)} on Accounts' Apps page.</p>
+<form method="post" action="/welcome" autocomplete="off">
+  <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="how" value="accounts">
+  <label class="cl-field"><span>Accounts address:</span><input name="accounts" value="${esc(accountsAddress)}" placeholder="http://192.168.1.20:8094" inputmode="url" autocapitalize="none" spellcheck="false" required></label>
+  <p><button class="cl-btn" type="submit">Connect to Accounts</button></p>
+</form></div>`);
+  }
+  // After the admin password: what to do first.
+  function nextPage() {
+    const items = (welcome.next || []).map((n) => `<li><a href="${esc(n.href)}"><b>${esc(n.label)}</b></a>${n.text ? ` &mdash; ${esc(n.text)}` : ''}</li>`).join('');
+    return page(`${appName} is ready`, `<p>You're signed in as the administrator.</p>
+${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''}
+<p><a class="cl-btn cl-btn-primary" href="/">Open ${esc(appName)}</a></p>
+<p class="cl-small cl-muted">To use your home accounts later, set ACCOUNTS_URL in the app's settings.</p>`);
+  }
+  // A one-time password was right: choose your own.
+  function choosePage({ token, chooseId, username, error }) {
+    return page('Choose your password', `${note(error, error ? 'error' : '')}
+<p>Welcome, <b>${esc(username)}</b>. You signed in with a one-time password. Choose your own password: it works in every home app${base ? ' and in WebMail' : ''}.</p>
+<form method="post" action="/login/choose" autocomplete="off">
+  <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="choose" value="${esc(chooseId)}">
+  <input type="hidden" name="username" value="${esc(username)}" autocomplete="username">
+  <label class="cl-field"><span>New password:</span><input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
+  <label class="cl-field"><span>Retype it:</span><input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+  <p><button class="cl-btn cl-btn-primary" type="submit">Save and sign in</button></p>
+</form>
+<p class="cl-small cl-muted">At least 10 characters, with letters and at least one number or symbol.</p>`);
   }
   // At least 10 characters with a letter and a non-letter.
   function passwordProblem(pw) {
@@ -440,26 +488,75 @@ ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
     return null;
   }
 
-  // Handle /login, /logout and /setup. Returns true if it answered the request.
+  // Handle /login, /login/choose, /logout and /welcome. Returns true if it answered the request.
+  // (/welcome, not /setup: apps have their own /setup pages, e.g. Backups.)
   async function handle(req, res, url) {
     const p = url.pathname;
     const ip = String(req.socket.remoteAddress || '');
-    if (p === '/setup') {
-      if (mode !== 'local' || state.local) { redirect(res, '/'); return true; }
+    if (p === '/welcome') {
+      if (mode !== 'local' || state.local) {
+        // The "what next" list, once, for the administrator who just started.
+        const s = current(req);
+        if (s && s.admin && mode === 'local' && !state.welcomed) { state.welcomed = true; save(); sendHtml(res, nextPage()); return true; }
+        redirect(res, '/'); return true;
+      }
       const token = csrf(req, res);
-      if (req.method !== 'POST') { sendHtml(res, setupPage({ token })); return true; }
+      if (req.method !== 'POST') { sendHtml(res, welcomePage({ token })); return true; }
       const f = await readForm(req);
-      if (!csrfOk(req, f.csrf)) { sendHtml(res, setupPage({ token, error: 'This page expired. Try again.' }), 400); return true; }
+      if (!csrfOk(req, f.csrf)) { sendHtml(res, welcomePage({ token, error: 'This page expired. Try again.' }), 400); return true; }
+      if (f.how === 'accounts') {
+        const again = (error) => sendHtml(res, welcomePage({ token, error, accountsAddress: f.accounts }), 400);
+        let u;
+        try { u = new URL(String(f.accounts || '').trim()); } catch { again('Type the whole address, for example http://192.168.1.20:8094'); return true; }
+        if (!/^https?:$/.test(u.protocol) || u.username || u.password) { again('Use an address that starts with http:// or https://'); return true; }
+        const addr = clean(u.origin + u.pathname);
+        let okHealth = false;
+        try { const r = await fetch(addr + '/health', { signal: AbortSignal.timeout(6000) }); okHealth = r.ok; } catch { okHealth = false; }
+        if (!okHealth) { again(`Nothing answered at ${addr}. Check the address and that Accounts is running.`); return true; }
+        state.accountsUrl = addr; accBase = addr; mode = 'accounts';
+        save();
+        sync().catch((e) => { acc.error = e.message; });
+        redirect(res, '/login');
+        return true;
+      }
       const problem = passwordProblem(f.password) || (f.password !== f.confirm ? "The two passwords don't match." : null);
-      if (problem) { sendHtml(res, setupPage({ token, error: problem }), 400); return true; }
+      if (problem) { sendHtml(res, welcomePage({ token, error: problem }), 400); return true; }
       state.local = scryptHash(f.password);
       save();
       setCookie(res, start({ username: 'admin', displayName: 'Administrator', admin: true, via: 'local' }));
-      redirect(res, '/');
+      redirect(res, '/welcome');
+      return true;
+    }
+    if (p === '/setup' && mode === 'local' && !state.local) { redirect(res, '/welcome'); return true; }
+    if (p === '/login/choose' && req.method === 'POST') {
+      const token = csrf(req, res);
+      const f = await readForm(req);
+      const now = Date.now();
+      for (const [k, v] of choosing) if (now - v.at > 15 * 60e3) choosing.delete(k);
+      const c = choosing.get(String(f.choose || ''));
+      if (!csrfOk(req, f.csrf) || !c) { sendHtml(res, loginPage({ token, error: 'That took too long. Sign in again with the one-time password.', username: f.username }), 400); return true; }
+      const again = (error, status = 400) => sendHtml(res, choosePage({ token, chooseId: f.choose, username: c.username, error }), status);
+      const problem = passwordProblem(f.password) || (f.password !== f.confirm ? "The two passwords don't match." : null);
+      if (problem) { again(problem); return true; }
+      const a = await accountsCall('POST', '/api/auth/choose', { username: c.username, password: c.password, newPassword: String(f.password) });
+      if (!a.reachable) { again("Accounts can't be reached right now. Try again in a minute.", 503); return true; }
+      if (!a.ok || !a.user) {
+        if (a.code === 'weak-password') { again(a.error); return true; }
+        choosing.delete(String(f.choose));
+        sendHtml(res, loginPage({ token, error: a.error || 'That didn\u2019t work. Sign in again.', username: c.username }), a.status || 400);
+        return true;
+      }
+      choosing.delete(String(f.choose));
+      const user = fromAccounts(a.user);
+      if (adminOnly && !user.admin) { sendHtml(res, loginPage({ token, error: `Your password is saved. Only administrators can use ${appName}.`, username: c.username }), 403); return true; }
+      if (onSignIn) { try { await onSignIn(user, String(f.password)); } catch (e) { console.error('after sign-in:', e.message); } }
+      setCookie(res, start(user));
+      redirect(res, safeNext(c.next));
+      sync().catch(() => {});                          // pick up the new password for the offline copy soon
       return true;
     }
     if (p === '/login') {
-      if (mode === 'local' && !state.local) { redirect(res, '/setup'); return true; }
+      if (mode === 'local' && !state.local) { redirect(res, '/welcome'); return true; }
       const token = csrf(req, res);
       const next = url.searchParams.get('next') || '';
       if (req.method !== 'POST') {
@@ -474,6 +571,14 @@ ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
       const key = ip + '|' + name;
       if (limited(key) || limited(ip)) { again('Too many tries. Wait five minutes and try again.', 429); return true; }
       const r = await check(name, f.password);
+      if (!r.ok && r.choose) {
+        // A right one-time password: ask for their own (kept in memory for 15 minutes).
+        if (choosing.size > 200) choosing.clear();
+        const chooseId = crypto.randomBytes(18).toString('base64url');
+        choosing.set(chooseId, { username: name, password: String(f.password || ''), next: f.next, at: Date.now() });
+        sendHtml(res, choosePage({ token, chooseId, username: name }));
+        return true;
+      }
       if (!r.ok) { failed(key); failed(ip); again(r.error, 401); return true; }
       if (adminOnly && !r.user.admin) { again(`Only administrators can use ${appName}.`, 403); return true; }
       if (onSignIn) { try { await onSignIn(r.user, String(f.password || '')); } catch (e) { console.error('after sign-in:', e.message); } }
@@ -495,7 +600,7 @@ ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
   function guard(req, res, url) {
     const s = current(req);
     if (s) return s;
-    if (mode === 'local' && !state.local) { redirect(res, '/setup'); return null; }
+    if (mode === 'local' && !state.local) { redirect(res, '/welcome'); return null; }
     if (url.pathname.startsWith('/api/')) {
       res.writeHead(401, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Please sign in again.', redirect: '/login' }));
@@ -523,7 +628,7 @@ ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
   // The people in the copy from Accounts (Backups uses it to turn off removed people).
   const people = () => (mode === 'accounts' && acc.status === 'approved' && Array.isArray(acc.people) ? acc.people : null);
 
-  return { handle, guard, current, check, csrf, csrfOk, headerHtml, mode, status, people, sync, endFor, passwordProblem };
+  return { handle, guard, current, check, csrf, csrfOk, headerHtml, get mode() { return mode; }, status, people, sync, endFor, passwordProblem };
 }
 
 module.exports = { create, scryptHash, scryptVerify };
