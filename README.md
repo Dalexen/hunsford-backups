@@ -32,6 +32,12 @@ disk for the Macs at home, with pages to set Macs up and keep an eye on them.
   [Meryton Network](https://github.com/Dalexen/meryton-network)).
 - Plain Node.js with no npm packages, plus Samba; every line is commented.
 
+
+## What's new in 1.1.0
+
+- **Updates itself**: an Updates page for administrators checks GitHub for new releases, installs one with a click, and can install them by itself at night (3–5 a.m.).
+- **Remember this computer**: a box on the sign-in page keeps you signed in on that device for 30 days.
+
 ## Before you install: free up port 445
 
 Macs connect to file servers on port 445, and only one program can use it.

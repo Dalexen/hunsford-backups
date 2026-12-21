@@ -43,13 +43,25 @@
 // Sign-ins are kept in sessions.json, so restarting or updating the app
 // doesn't sign anyone out. The file holds only a SHA-256 of each session id,
 // so the file alone can't be turned back into a working cookie.
+// "Remember this computer" (a box on the sign-in page) keeps a sign-in for
+// 30 days on that browser; otherwise it ends after 12 hours without a visit.
+//
+// Passwords are never stored: only scrypt "verifiers" (a random salt and a
+// slow one-way hash), here and in Accounts.
+//
+// Accounts is found by itself: on the first-use screen, an Accounts app on
+// the same server (or the address in ACCOUNTS_URL) is offered with one button.
+//
+// Updates (lib/updates.js, optional): administrators get an Updates link in
+// the header and the /updates page.
 // ============================================================================
 const crypto = require('crypto'); // random ids, scrypt, constant-time compare
 const fs = require('fs');         // the small signin.json file
 const path = require('path');     // building its path
 
 const OFFLINE_DAYS = 30;            // how long a remembered sign-in works while WebMail is unreachable
-const IDLE_MS = 12 * 3600e3;        // signed out after 12 hours without a visit
+const IDLE_MS = 12 * 3600e3;        // signed out after 12 hours without a visit…
+const REMEMBER_MS = 30 * 864e5;     // …or after 30 days with "Remember this computer"
 const TRY_LIMIT = 8;                // wrong passwords allowed per address and name…
 const TRY_WINDOW_MS = 5 * 60e3;     // …in five minutes
 const SYNC_MS = 5 * 60e3;           // how often the list of people is copied from Accounts
@@ -111,7 +123,9 @@ const safeNext = (n) => (n && n.startsWith('/') && !n.startsWith('//') && !n.sta
 //   intro       optional: the sign-in page's first line (HTML, or a function returning it), for the "verify" kind of sign-in
 //   welcome     optional: the first-use screens when the app runs on its own:
 //               { about: 'HTML: what this app does', next: [{ href, label, text }] }
-function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', accountsUrl = '', adminOnly = false, page, onSignIn = null, verify = null, intro: customIntro = '', welcome = {} }) {
+//   updates     optional: { repo: 'Dalexen/…' } to offer over-the-air updates (lib/updates.js)
+//   homeUrl     optional: the landing page's address (default: Accounts' /home, when using Accounts)
+function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', accountsUrl = '', adminOnly = false, page, onSignIn = null, verify = null, intro: customIntro = '', welcome = {}, updates: updatesOpt = null, homeUrl = '', canRestart }) {
   const file = path.join(dataDir, 'signin.json');
   const sessionFile = path.join(dataDir, 'sessions.json');
   const sessions = new Map();   // SHA-256 of a session id → { username, displayName, email, admin, seen }
@@ -339,12 +353,14 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
   }
 
   // ---- sessions ----
+  // Still signed in? Remembered sign-ins last 30 days; others end after 12 idle hours.
+  function alive(s, now) { return s.remember ? now < s.until : now - s.seen < IDLE_MS; }
   // The key a session is stored under: a SHA-256 of the id in the cookie.
   const keyOf = (sid) => crypto.createHash('sha256').update(String(sid)).digest('base64url');
   // Load the sessions saved before the last restart (skipping timed-out ones).
   try {
     const saved = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
-    for (const [k, s] of Object.entries(saved)) if (s && Date.now() - s.seen < IDLE_MS) sessions.set(k, s);
+    for (const [k, s] of Object.entries(saved)) if (s && alive(s, Date.now())) sessions.set(k, s);
   } catch { /* no file yet */ }
   let sessionsChanged = false;
   function saveSessions() {
@@ -355,13 +371,15 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
       fs.renameSync(sessionFile + '.tmp', sessionFile);
     } catch (e) { console.error('could not save sign-ins:', e.message); }
   }
-  function start(user) {
+  function start(user, remember = false) {
     const sid = crypto.randomBytes(32).toString('base64url');
-    sessions.set(keyOf(sid), { ...user, seen: Date.now() });
+    const now = Date.now();
+    sessions.set(keyOf(sid), { ...user, seen: now, ...(remember ? { remember: true, until: now + REMEMBER_MS } : {}) });
     saveSessions();
     // HttpOnly: page scripts can't read it. SameSite=Lax: sent when you follow a
     // link here (e.g. from the dashboard), but not with other sites' form posts.
-    return `${cookie}=${sid}; Path=/; HttpOnly; SameSite=Lax`;
+    // Remembered: the browser keeps the cookie for 30 days (otherwise until it closes).
+    return `${cookie}=${sid}; Path=/; HttpOnly; SameSite=Lax${remember ? `; Max-Age=${Math.floor(REMEMBER_MS / 1000)}` : ''}`;
   }
   // The signed-in person for this request, or null (and refreshes the idle timer).
   function current(req) {
@@ -369,7 +387,7 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
     const k = sid && keyOf(sid);
     const s = k && sessions.get(k);
     if (!s) return null;
-    if (Date.now() - s.seen > IDLE_MS) { sessions.delete(k); sessionsChanged = true; return null; }
+    if (!alive(s, Date.now())) { sessions.delete(k); sessionsChanged = true; return null; }
     s.seen = Date.now();
     sessionsChanged = true;     // saved within a minute (see below)
     return s;
@@ -388,13 +406,58 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
   // while waiting to be allowed, so approval takes effect quickly.
   setInterval(() => {
     const now = Date.now();
-    for (const [k, s] of sessions) if (now - s.seen > IDLE_MS) { sessions.delete(k); sessionsChanged = true; }
+    for (const [k, s] of sessions) if (!alive(s, now)) { sessions.delete(k); sessionsChanged = true; }
     if (sessionsChanged) saveSessions();
     if (mode === 'accounts' && (acc.status !== 'approved' || now - (acc.syncedAt || 0) >= SYNC_MS)) {
       sync().catch((e) => { acc.error = e.message; });
     }
   }, 60e3).unref();
   if (mode === 'accounts') setTimeout(() => sync().catch((e) => { acc.error = e.message; }), 2000).unref();
+
+  // ---- finding Accounts by itself ----
+  // Accounts answers /health with { app: "accounts" }. Looked for on this
+  // server: itself (apps on the host's network) and the container's gateway
+  // (apps in their own network). Remembered for a minute.
+  let found = { at: 0, url: '' };
+  function gateway() {
+    try {
+      for (const line of fs.readFileSync('/proc/net/route', 'utf8').split('\n').slice(1)) {
+        const f = line.trim().split(/\s+/);
+        if (f[1] === '00000000' && /^[0-9A-F]{8}$/i.test(f[2])) return [3, 2, 1, 0].map((i) => parseInt(f[2].slice(i * 2, i * 2 + 2), 16)).join('.');
+      }
+    } catch { /* not Linux */ }
+    return '';
+  }
+  async function discover() {
+    if (Date.now() - found.at < 60e3) return found.url;
+    const tries = [clean(process.env.ACCOUNTS_URL || ''), 'http://127.0.0.1:8094', gateway() && `http://${gateway()}:8094`].filter(Boolean);
+    let url = '';
+    for (const t of [...new Set(tries)]) {
+      try {
+        const r = await fetch(t + '/health', { signal: AbortSignal.timeout(2500) });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok && j.app === 'accounts') { url = t; break; }
+      } catch { /* not there */ }
+    }
+    found = { at: Date.now(), url };
+    return url;
+  }
+
+  // Accounts by default: an app that was never set up, and finds Accounts on
+  // this server, uses it straight away (no first-use screen to go through).
+  if (mode === 'local' && !state.local) {
+    discover().then((u) => {
+      if (!u || mode !== 'local' || state.local) return;
+      state.accountsUrl = u; accBase = u; mode = 'accounts';
+      save();
+      console.log(`Found Accounts at ${u}: signing in with home accounts`);
+      sync().catch((e) => { acc.error = e.message; });
+    }).catch(() => {});
+  }
+
+  // ---- updates (optional) ----
+  const updates = updatesOpt && updatesOpt.repo ? require('./updates').create({ repo: updatesOpt.repo, appName, dataDir, canRestart }) : null;
+  const msgs = new WeakMap();
 
   // ---- pages ----
   function setCookie(res, value) {
@@ -412,13 +475,15 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
   function redirect(res, to) { res.writeHead(303, { Location: to }); res.end(); }
   const note = (msg, kind) => (msg ? `<div class="cl-note ${kind || 'error'}" role="status">${esc(msg)}</div>` : '');
 
+  const rememberBox = `<label class="cl-remember"><input type="checkbox" name="remember" value="1"> Remember this computer for 30 days</label>`;
   function loginPage({ token, error, username = '', next = '' }) {
     if (mode === 'local') {
       return page('Sign in', `${note(error)}
 <form method="post" action="/login">
   <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="next" value="${esc(next)}">
   <input type="hidden" name="username" value="admin">
-  <label class="cl-field"><span>Admin password:</span><input name="password" type="password" autocomplete="current-password" required autofocus></label>
+  <label class="cl-field"><span>Admin password:</span><input name="password" type="password" autocomplete="current-password" enterkeyhint="go" required autofocus></label>
+  ${rememberBox}
   <p><button class="cl-btn cl-btn-primary" type="submit">Sign in</button></p>
 </form>`);
     }
@@ -434,15 +499,21 @@ function create({ appName, appId = '', cookie, dataDir, webmailUrl = '', account
 ${intro ? `<p>${intro}</p>` : ''}
 <form method="post" action="/login">
   <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="next" value="${esc(next)}">
-  <label class="cl-field"><span>User name:</span><input name="username" value="${esc(username)}" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="for example: noah" required autofocus></label>
-  <label class="cl-field"><span>Password:</span><input name="password" type="password" autocomplete="current-password" required></label>
+  <label class="cl-field"><span>User name:</span><input name="username" value="${esc(username)}" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="for example: noah" enterkeyhint="next" required${username ? '' : ' autofocus'}></label>
+  <label class="cl-field"><span>Password:</span><input name="password" type="password" autocomplete="current-password" enterkeyhint="go" required${username ? ' autofocus' : ''}></label>
+  ${rememberBox}
   <p><button class="cl-btn cl-btn-primary" type="submit">Sign in</button></p>
 </form>
 ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
   }
   // The first-use screen (the app on its own): what it does, and two ways to start.
-  function welcomePage({ token, error, accountsAddress = '' }) {
-    return page('Welcome to ' + appName, `<div class="cl-welcome">${welcome.about ? `<p>${welcome.about}</p>` : ''}${note(error)}
+  function welcomePage({ token, error, accountsAddress = '', found = '' }) {
+    const offer = found ? `<div class="cl-note ok" role="status">Accounts is running on this network at <b>${esc(found)}</b>. Use it, and people sign in here with their home account.</div>
+<form method="post" action="/welcome" autocomplete="off">
+  <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="how" value="accounts"><input type="hidden" name="accounts" value="${esc(found)}">
+  <p><button class="cl-btn cl-btn-primary" type="submit">Sign in with home accounts</button></p>
+</form>` : '';
+    return page('Welcome to ' + appName, `<div class="cl-welcome">${welcome.about ? `<p>${welcome.about}</p>` : ''}${note(error)}${offer}
 <h2 class="cl-welcome-h">Use ${esc(appName)} on its own</h2>
 <p class="cl-small cl-muted">Choose a password for ${esc(appName)}'s administrator. You sign in with it here.</p>
 <form method="post" action="/welcome" autocomplete="off">
@@ -455,7 +526,7 @@ ${adminNote ? `<p class="cl-small cl-muted">${adminNote}</p>` : ''}`);
 <p class="cl-small cl-muted">If you run the Accounts app, type its address. People then sign in here with their home account, once you press Allow next to ${esc(appName)} on Accounts' Apps page.</p>
 <form method="post" action="/welcome" autocomplete="off">
   <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="how" value="accounts">
-  <label class="cl-field"><span>Accounts address:</span><input name="accounts" value="${esc(accountsAddress)}" placeholder="http://192.168.1.20:8094" inputmode="url" autocapitalize="none" spellcheck="false" required></label>
+  <label class="cl-field"><span>Accounts address:</span><input name="accounts" value="${esc(accountsAddress || found)}" placeholder="http://192.168.1.20:8094" inputmode="url" autocapitalize="none" spellcheck="false" required></label>
   <p><button class="cl-btn" type="submit">Connect to Accounts</button></p>
 </form></div>`);
   }
@@ -469,13 +540,14 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
   }
   // A one-time password was right: choose your own.
   function choosePage({ token, chooseId, username, error }) {
+    // (Whether to remember this computer was chosen on the sign-in page; it's kept with chooseId.)
     return page('Choose your password', `${note(error, error ? 'error' : '')}
 <p>Welcome, <b>${esc(username)}</b>. You signed in with a one-time password. Choose your own password: it works in every home app${base ? ' and in WebMail' : ''}.</p>
 <form method="post" action="/login/choose" autocomplete="off">
   <input type="hidden" name="csrf" value="${esc(token)}"><input type="hidden" name="choose" value="${esc(chooseId)}">
   <input type="hidden" name="username" value="${esc(username)}" autocomplete="username">
   <label class="cl-field"><span>New password:</span><input name="password" type="password" autocomplete="new-password" minlength="10" required autofocus></label>
-  <label class="cl-field"><span>Retype it:</span><input name="confirm" type="password" autocomplete="new-password" minlength="10" required></label>
+  <label class="cl-field"><span>Retype it:</span><input name="confirm" type="password" autocomplete="new-password" minlength="10" enterkeyhint="go" required></label>
   <p><button class="cl-btn cl-btn-primary" type="submit">Save and sign in</button></p>
 </form>
 <p class="cl-small cl-muted">At least 10 characters, with letters and at least one number or symbol.</p>`);
@@ -493,6 +565,10 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
   async function handle(req, res, url) {
     const p = url.pathname;
     const ip = String(req.socket.remoteAddress || '');
+    if (updates && await updates.handle(req, res, p, {
+      current, csrf, csrfOk, readForm, sendHtml, redirect, page,
+      takeMsg: (s) => { const m = msgs.get(s); msgs.delete(s); return m; }, setMsg: (s, m) => msgs.set(s, m),
+    })) return true;
     if (p === '/welcome') {
       if (mode !== 'local' || state.local) {
         // The "what next" list, once, for the administrator who just started.
@@ -501,7 +577,7 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
         redirect(res, '/'); return true;
       }
       const token = csrf(req, res);
-      if (req.method !== 'POST') { sendHtml(res, welcomePage({ token })); return true; }
+      if (req.method !== 'POST') { sendHtml(res, welcomePage({ token, found: await discover() })); return true; }
       const f = await readForm(req);
       if (!csrfOk(req, f.csrf)) { sendHtml(res, welcomePage({ token, error: 'This page expired. Try again.' }), 400); return true; }
       if (f.how === 'accounts') {
@@ -550,7 +626,7 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
       const user = fromAccounts(a.user);
       if (adminOnly && !user.admin) { sendHtml(res, loginPage({ token, error: `Your password is saved. Only administrators can use ${appName}.`, username: c.username }), 403); return true; }
       if (onSignIn) { try { await onSignIn(user, String(f.password)); } catch (e) { console.error('after sign-in:', e.message); } }
-      setCookie(res, start(user));
+      setCookie(res, start(user, c.remember));
       redirect(res, safeNext(c.next));
       sync().catch(() => {});                          // pick up the new password for the offline copy soon
       return true;
@@ -575,14 +651,14 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
         // A right one-time password: ask for their own (kept in memory for 15 minutes).
         if (choosing.size > 200) choosing.clear();
         const chooseId = crypto.randomBytes(18).toString('base64url');
-        choosing.set(chooseId, { username: name, password: String(f.password || ''), next: f.next, at: Date.now() });
+        choosing.set(chooseId, { username: name, password: String(f.password || ''), next: f.next, remember: f.remember === '1', at: Date.now() });
         sendHtml(res, choosePage({ token, chooseId, username: name }));
         return true;
       }
       if (!r.ok) { failed(key); failed(ip); again(r.error, 401); return true; }
       if (adminOnly && !r.user.admin) { again(`Only administrators can use ${appName}.`, 403); return true; }
       if (onSignIn) { try { await onSignIn(r.user, String(f.password || '')); } catch (e) { console.error('after sign-in:', e.message); } }
-      setCookie(res, start(r.user));
+      setCookie(res, start(r.user, f.remember === '1'));
       redirect(res, safeNext(f.next));
       return true;
     }
@@ -614,7 +690,11 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
   // The "Signed in as … · Sign out" bit for an app's header.
   function headerHtml(s, token) {
     if (!s) return '';
-    return `<span title="${esc(s.email || s.username)}"><strong>${esc(s.displayName || s.username)}</strong></span>
+    const home = homeUrl || (mode === 'accounts' && accBase ? accBase + '/home' : '');
+    const upd = updates && s.admin ? (updates.available()
+      ? `<a href="/updates" class="cl-update" title="A new release is ready to install">Update available</a>`
+      : '<a href="/updates" title="Check for a new release">Updates</a>') : '';
+    return `${home ? `<a href="${esc(home)}" title="The home network page">Home</a>` : ''}${upd}<span title="${esc(s.email || s.username)}"><strong>${esc(s.displayName || s.username)}</strong></span>
 <form method="post" action="/logout"><input type="hidden" name="csrf" value="${esc(token)}"><button type="submit">Sign out</button></form>`;
   }
 
@@ -628,7 +708,7 @@ ${items ? `<p>Where to start:</p><ul class="cl-welcome-next">${items}</ul>` : ''
   // The people in the copy from Accounts (Backups uses it to turn off removed people).
   const people = () => (mode === 'accounts' && acc.status === 'approved' && Array.isArray(acc.people) ? acc.people : null);
 
-  return { handle, guard, current, check, csrf, csrfOk, headerHtml, get mode() { return mode; }, status, people, sync, endFor, passwordProblem };
+  return { handle, guard, current, check, csrf, csrfOk, headerHtml, get mode() { return mode; }, status, people, sync, endFor, passwordProblem, start, discover, updates };
 }
 
 module.exports = { create, scryptHash, scryptVerify };

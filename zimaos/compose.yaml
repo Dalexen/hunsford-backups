@@ -30,11 +30,13 @@ services:
         command -v smbd >/dev/null || apk add --no-cache samba samba-common-tools
         # The version to install. Written out in full on each line below, because ZimaOS
         # expands "$" variables in this command a second time, which would blank them.
-        if [ "$$(cat /app/VERSION 2>/dev/null)" != "1.0.0" ]; then
-          echo "Installing Backups 1.0.0"
+        # Installed when the app has no version or an older one: a newer release
+        # installed from the app's Updates page is kept.
+        if [ ! -s /app/VERSION ] || node -e 'const c=require("fs").readFileSync("/app/VERSION","utf8").trim().split(/[.-]/).map(Number),w=[1,1,0];for(let i=0;i<3;i++){if((c[i]||0)!==w[i])process.exit((c[i]||0)<w[i]?0:1)}process.exit(1)'; then
+          echo "Installing Backups 1.1.0"
           rm -rf /tmp/hb && mkdir -p /tmp/hb
-          wget -qO- "https://github.com/Dalexen/hunsford-backups/archive/refs/tags/v1.0.0.tar.gz" | tar xz -C /tmp/hb
-          rm -rf /app/* && cp -r /tmp/hb/*/app/. /app/ && echo "1.0.0" > /app/VERSION
+          wget -qO- "https://github.com/Dalexen/hunsford-backups/archive/refs/tags/v1.1.0.tar.gz" | tar xz -C /tmp/hb
+          rm -rf /app/* && cp -r /tmp/hb/*/app/. /app/ && echo "1.1.0" > /app/VERSION
         fi
         exec node server.js
     environment:

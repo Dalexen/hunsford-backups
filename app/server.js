@@ -47,6 +47,7 @@ const SMB_HOST = `${config.HOST_NAME}.local`;
 // password. Everyone who signs in gets a backup login (lib/samba.js).
 // ---------------------------------------------------------------------------
 const auth = signin.create({
+  updates: { repo: 'Dalexen/hunsford-backups' },
   appName: config.APP_NAME,
   appId: 'backups',
   cookie: 'hb_session',
